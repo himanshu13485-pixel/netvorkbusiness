@@ -1,0 +1,49 @@
+{
+	admin off
+	auto_https off
+	servers {
+		# Apache on this machine is the only thing in front. Read the visitor's address
+		# from the right, so a made-up X-Forwarded-For header is ignored.
+		trusted_proxies static private_ranges
+		trusted_proxies_strict
+	}
+}
+
+:80 {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# Each part has its own handle block: outside one, try_files would run first
+	# and turn API calls into the home page.
+	@backend path /api/* /ws/* /ws
+	handle @backend {
+		reverse_proxy api:4100 {
+			# One address only: the API trusts exactly one proxy.
+			header_up X-Forwarded-For {http.vars.client_ip}
+			header_up X-Forwarded-Proto https
+		}
+	}
+
+	# Meta asks for these two before an app can be published.
+	@legal path /privacy /data-deletion
+	handle @legal {
+		root * /pages
+		rewrite * {path}.html
+		templates
+		file_server
+	}
+
+	handle {
+		root * /srv
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		try_files {path} /index.html
+		file_server
+	}
+}
