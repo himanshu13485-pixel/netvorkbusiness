@@ -1,0 +1,32 @@
+{
+  "name": "netvork-business",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Netvork Business - multi-tenant WhatsApp Business Platform",
+  "workspaces": [
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "db:start": "node scripts/db.mjs start",
+    "db:stop": "node scripts/db.mjs stop",
+    "db:migrate": "npm run migrate -w @netvork/api",
+    "db:seed": "npm run seed -w @netvork/api",
+    "dev:api": "npm run dev -w @netvork/api",
+    "dev:web": "npm run dev -w @netvork/web",
+    "build": "npm run build -w @netvork/api && npm run build -w @netvork/web",
+    "typecheck": "npm run typecheck -w @netvork/api && npm run typecheck -w @netvork/web",
+    "test": "node scripts/test.mjs",
+    "test:ui": "node scripts/test.mjs --ui"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
+  },
+  "overrides": {
+    "deepmerge-ts": "^8.0.0",
+    "effect": "^3.22.6"
+  }
+}

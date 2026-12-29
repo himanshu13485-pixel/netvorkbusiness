@@ -1,0 +1,839 @@
+// Netvork Business - data model.
+// Rule: every model that carries `tenantId` is company data. Db.scoped()
+// injects the tenant filter for those models; see src/core/prisma.ts.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── Identity ─────────────────────────────
+
+enum PlatformRole {
+  SUPER_ADMIN
+  SUB_ADMIN
+}
+
+model User {
+  id                  String        @id @default(uuid())
+  email               String        @unique
+  passwordHash        String
+  name                String
+  phone               String?
+  platformRole        PlatformRole?
+  platformPermissions String[]      @default([])
+  emailVerifiedAt     DateTime?
+  totpSecretEnc       String?
+  totpEnabled         Boolean       @default(false)
+  recoveryCodes       String[]      @default([])
+  isActive            Boolean       @default(true)
+  lastLoginAt         DateTime?
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+  memberships         Membership[]
+  sessions            Session[]
+  authTokens          AuthToken[]
+}
+
+model Session {
+  id             String    @id @default(uuid())
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeTenantId String?
+  impersonatorId String?
+  tokenHash      String    @unique
+  previousHash   String?   @unique
+  rotatedAt      DateTime?
+  ip             String?
+  userAgent      String?
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  lastUsedAt     DateTime  @default(now())
+
+  @@index([userId])
+}
+
+enum AuthTokenType {
+  VERIFY_EMAIL
+  RESET_PASSWORD
+}
+
+model AuthToken {
+  id        String        @id @default(uuid())
+  userId    String
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      AuthTokenType
+  tokenHash String        @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime      @default(now())
+}
+
+// ───────────────────────────── Companies ─────────────────────────────
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  CLOSED
+}
+
+// DIRECT: the company pays Meta itself (Tech Provider model).
+// WALLET: the platform pays Meta and rebills from a prepaid wallet (Solution Partner model).
+enum MessageBilling {
+  DIRECT
+  WALLET
+}
+
+model Tenant {
+  id             String         @id @default(uuid())
+  name           String
+  slug           String         @unique
+  status         TenantStatus   @default(ACTIVE)
+  suspendReason  String?
+  messageBilling MessageBilling @default(WALLET)
+  markupPercent  Decimal?       @db.Decimal(6, 2)
+  country        String         @default("IN")
+  currency       String         @default("INR")
+  timezone       String         @default("Asia/Kolkata")
+  industry       String?
+  website        String?
+  billingName    String?
+  billingEmail   String?
+  billingAddress String?
+  billingState   String?
+  gstin          String?
+  settings       Json           @default("{}")
+  adminNotes     String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  memberships    Membership[]
+  subscription   Subscription?
+  wallet         Wallet?
+
+  @@index([status])
+}
+
+model Role {
+  id          String       @id @default(uuid())
+  tenantId    String
+  key         String?
+  name        String
+  isSystem    Boolean      @default(false)
+  permissions String[]
+  createdAt   DateTime     @default(now())
+  memberships Membership[]
+
+  @@unique([tenantId, name])
+}
+
+model Membership {
+  id          String   @id @default(uuid())
+  tenantId    String
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  roleId      String
+  role        Role     @relation(fields: [roleId], references: [id])
+  isActive    Boolean  @default(true)
+  isAvailable Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  @@unique([tenantId, userId])
+  @@index([userId])
+}
+
+model Invitation {
+  id          String    @id @default(uuid())
+  tenantId    String
+  email       String
+  roleId      String
+  tokenHash   String    @unique
+  invitedById String
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([tenantId])
+}
+
+// ───────────────────────────── Subscriptions and money ─────────────────────────────
+
+model Plan {
+  id           String         @id @default(uuid())
+  key          String         @unique
+  name         String
+  description  String?
+  currency     String         @default("INR")
+  priceMonthly Decimal        @db.Decimal(12, 2)
+  priceYearly  Decimal        @db.Decimal(12, 2)
+  trialDays    Int            @default(14)
+  // -1 means unlimited: users, numbers, contacts, messagesPerMonth, flows, apiKeys
+  limits       Json
+  features     String[]
+  isPublic     Boolean        @default(true)
+  isActive     Boolean        @default(true)
+  highlight    Boolean        @default(false)
+  sortOrder    Int            @default(0)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  subs         Subscription[]
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  EXPIRED
+  CANCELED
+}
+
+enum BillingInterval {
+  MONTHLY
+  YEARLY
+}
+
+model Subscription {
+  id                 String             @id @default(uuid())
+  tenantId           String             @unique
+  tenant             Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  planId             String
+  plan               Plan               @relation(fields: [planId], references: [id])
+  status             SubscriptionStatus
+  interval           BillingInterval    @default(MONTHLY)
+  currentPeriodStart DateTime           @default(now())
+  currentPeriodEnd   DateTime
+  cancelAtPeriodEnd  Boolean            @default(false)
+  limitOverrides     Json               @default("{}")
+  extraFeatures      String[]           @default([])
+  remindersSent      String[]           @default([])
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  @@index([status, currentPeriodEnd])
+}
+
+model Coupon {
+  id             String    @id @default(uuid())
+  code           String    @unique
+  percentOff     Decimal?  @db.Decimal(5, 2)
+  amountOff      Decimal?  @db.Decimal(12, 2)
+  maxRedemptions Int?
+  redemptions    Int       @default(0)
+  planKeys       String[]  @default([])
+  expiresAt      DateTime?
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+}
+
+enum PaymentStatus {
+  CREATED
+  PAID
+  FAILED
+  REFUNDED
+}
+
+model Payment {
+  id          String        @id @default(uuid())
+  tenantId    String
+  provider    String // RAZORPAY | STRIPE | MANUAL | TEST
+  purpose     String // SUBSCRIPTION | WALLET_TOPUP
+  providerRef String?       @unique
+  paymentRef  String?
+  currency    String
+  subtotal    Decimal       @db.Decimal(14, 2)
+  discount    Decimal       @default(0) @db.Decimal(14, 2)
+  tax         Decimal       @default(0) @db.Decimal(14, 2)
+  amount      Decimal       @db.Decimal(14, 2)
+  status      PaymentStatus @default(CREATED)
+  details     Json          @default("{}")
+  createdAt   DateTime      @default(now())
+  paidAt      DateTime?
+
+  @@index([tenantId, createdAt])
+}
+
+model Invoice {
+  id        String   @id @default(uuid())
+  tenantId  String
+  number    String   @unique
+  paymentId String?  @unique
+  status    String   @default("PAID")
+  currency  String
+  subtotal  Decimal  @db.Decimal(14, 2)
+  discount  Decimal  @default(0) @db.Decimal(14, 2)
+  tax       Decimal  @default(0) @db.Decimal(14, 2)
+  total     Decimal  @db.Decimal(14, 2)
+  lines     Json
+  taxLines  Json     @default("[]")
+  seller    Json
+  buyer     Json
+  issuedAt  DateTime @default(now())
+
+  @@index([tenantId, issuedAt])
+}
+
+model Wallet {
+  tenantId     String   @id
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  currency     String   @default("INR")
+  balance      Decimal  @default(0) @db.Decimal(18, 6)
+  held         Decimal  @default(0) @db.Decimal(18, 6)
+  lowThreshold Decimal  @default(500) @db.Decimal(18, 2)
+  lowAlertedAt DateTime?
+  updatedAt    DateTime @updatedAt
+}
+
+model WalletTransaction {
+  id           String   @id @default(uuid())
+  tenantId     String
+  type         String // TOPUP | CHARGE | ADJUSTMENT | REFUND
+  amount       Decimal  @db.Decimal(18, 6)
+  balanceAfter Decimal  @db.Decimal(18, 6)
+  description  String
+  // Makes every money movement idempotent.
+  idemKey      String   @unique
+  actorId      String?
+  createdAt    DateTime @default(now())
+
+  @@index([tenantId, createdAt])
+}
+
+model RateCard {
+  id            String   @id @default(uuid())
+  currency      String
+  market        String // calling-code prefix, e.g. "91"
+  marketName    String
+  category      String // MARKETING | UTILITY | AUTHENTICATION | SERVICE
+  rate          Decimal  @db.Decimal(12, 6)
+  effectiveFrom DateTime
+  source        String?
+  createdAt     DateTime @default(now())
+
+  @@unique([currency, market, category, effectiveFrom])
+}
+
+model UsageCounter {
+  tenantId String
+  period   String // YYYY-MM
+  metric   String
+  value    Int    @default(0)
+
+  @@id([tenantId, period, metric])
+}
+
+// ───────────────────────────── WhatsApp assets ─────────────────────────────
+
+model WaAccount {
+  id             String     @id @default(uuid())
+  tenantId       String
+  wabaId         String     @unique
+  businessId     String?
+  name           String
+  tokenEnc       String?
+  driver         String     @default("live") // live | sandbox
+  status         String     @default("CONNECTED") // CONNECTED | DISCONNECTED | RESTRICTED | TOKEN_INVALID
+  statusDetail   String?
+  messagingLimit Int?       @default(250) // null = unlimited
+  // Our Meta credit line on this account: NONE SHARED FAILED REVOKE_PENDING REVOKED
+  creditStatus   String     @default("NONE")
+  creditConfigId String?
+  creditDetail   String?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+  numbers        WaNumber[]
+  templates      Template[]
+
+  @@index([tenantId])
+}
+
+model WaNumber {
+  id            String         @id @default(uuid())
+  tenantId      String
+  accountId     String
+  account       WaAccount      @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  phoneNumberId String         @unique
+  displayPhone  String
+  verifiedName  String?
+  quality       String         @default("UNKNOWN")
+  status        String         @default("CONNECTED")
+  throughput    Int            @default(80)
+  isDefault     Boolean        @default(false)
+  pinEnc        String?
+  profile       Json           @default("{}")
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  conversations Conversation[]
+
+  @@index([tenantId])
+}
+
+model Template {
+  id              String    @id @default(uuid())
+  tenantId        String
+  accountId       String
+  account         WaAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  metaId          String?
+  name            String
+  language        String
+  category        String
+  status          String    @default("DRAFT")
+  rejectionReason String?
+  quality         String?
+  parameterFormat String    @default("POSITIONAL")
+  components      Json
+  headerMediaId   String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([accountId, name, language])
+  @@index([tenantId, status])
+  @@index([metaId])
+}
+
+// ───────────────────────────── Contacts ─────────────────────────────
+
+enum OptIn {
+  UNKNOWN
+  OPTED_IN
+  OPTED_OUT
+}
+
+model Contact {
+  id            String         @id @default(uuid())
+  tenantId      String
+  // Phone can be missing: WhatsApp users with a username may only expose a
+  // business-scoped user id (BSUID).
+  phone         String?
+  bsuid         String?
+  username      String?
+  name          String?
+  email         String?
+  attributes    Json           @default("{}")
+  optIn         OptIn          @default(UNKNOWN)
+  optInSource   String?
+  optInAt       DateTime?
+  optOutAt      DateTime?
+  isBlocked     Boolean        @default(false)
+  source        String         @default("MANUAL")
+  lastInboundAt DateTime?
+  lastMessageAt DateTime?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  tags          ContactTag[]
+  conversations Conversation[]
+
+  @@unique([tenantId, phone])
+  @@unique([tenantId, bsuid])
+  @@index([tenantId, createdAt])
+  @@index([tenantId, lastInboundAt])
+}
+
+model Tag {
+  id        String       @id @default(uuid())
+  tenantId  String
+  name      String
+  color     String       @default("#0f766e")
+  createdAt DateTime     @default(now())
+  contacts  ContactTag[]
+
+  @@unique([tenantId, name])
+}
+
+model ContactTag {
+  contactId String
+  tagId     String
+  contact   Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  tag       Tag     @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([contactId, tagId])
+  @@index([tagId])
+}
+
+model CustomField {
+  id       String @id @default(uuid())
+  tenantId String
+  key      String
+  label    String
+  type     String @default("text") // text | number | date | boolean
+
+  @@unique([tenantId, key])
+}
+
+model Segment {
+  id        String   @id @default(uuid())
+  tenantId  String
+  name      String
+  filters   Json
+  createdAt DateTime @default(now())
+
+  @@unique([tenantId, name])
+}
+
+// ───────────────────────────── Conversations ─────────────────────────────
+
+enum ConversationStatus {
+  OPEN
+  PENDING
+  RESOLVED
+}
+
+model Conversation {
+  id              String             @id @default(uuid())
+  tenantId        String
+  contactId       String
+  contact         Contact            @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  numberId        String
+  number          WaNumber           @relation(fields: [numberId], references: [id], onDelete: Cascade)
+  status          ConversationStatus @default(OPEN)
+  assigneeId      String?
+  unread          Int                @default(0)
+  windowExpiresAt DateTime?
+  lastMessageAt   DateTime           @default(now())
+  lastPreview     String?
+  botPaused       Boolean            @default(false)
+  openedAt        DateTime           @default(now())
+  firstResponseAt DateTime?
+  resolvedAt      DateTime?
+  source          Json? // Click-to-WhatsApp ad referral
+  createdAt       DateTime           @default(now())
+  messages        Message[]
+
+  @@unique([contactId, numberId])
+  @@index([tenantId, status, lastMessageAt])
+  @@index([tenantId, assigneeId])
+}
+
+model Message {
+  id             String       @id @default(uuid())
+  tenantId       String
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  contactId      String
+  numberId       String
+  direction      String // IN | OUT | NOTE | EVENT
+  type           String // text, image, template, interactive, ...
+  text           String?
+  content        Json         @default("{}")
+  mediaId        String?
+  wamid          String?      @unique
+  replyToWamid   String?
+  reaction       String?
+  status         String       @default("RECEIVED") // QUEUED SENDING SENT DELIVERED READ FAILED RECEIVED
+  errorCode      Int?
+  errorMessage   String?
+  senderType     String       @default("CONTACT") // CONTACT USER BOT AI CAMPAIGN API SYSTEM
+  senderId       String?
+  templateId     String?
+  campaignId     String?
+  category       String? // MARKETING | UTILITY | AUTHENTICATION | SERVICE
+  outsideWindow  Boolean      @default(false)
+  chargeStatus   String       @default("NONE") // NONE HELD CHARGED RELEASED
+  holdAmount     Decimal      @default(0) @db.Decimal(18, 6)
+  cost           Decimal      @default(0) @db.Decimal(18, 6)
+  pricing        Json?
+  clickedAt      DateTime?
+  createdAt      DateTime     @default(now())
+  claimedAt      DateTime?
+  sentAt         DateTime?
+  deliveredAt    DateTime?
+  readAt         DateTime?
+  failedAt       DateTime?
+
+  @@index([conversationId, createdAt])
+  @@index([tenantId, createdAt])
+  @@index([campaignId, status])
+  @@index([numberId, outsideWindow, sentAt])
+  @@index([status, claimedAt])
+}
+
+model MediaFile {
+  id         String   @id @default(uuid())
+  tenantId   String
+  path       String
+  mime       String
+  size       Int
+  name       String?
+  uploadedBy String?
+  createdAt  DateTime @default(now())
+
+  @@index([tenantId])
+}
+
+model CannedReply {
+  id        String   @id @default(uuid())
+  tenantId  String
+  shortcut  String
+  text      String
+  createdAt DateTime @default(now())
+
+  @@unique([tenantId, shortcut])
+}
+
+// ───────────────────────────── Campaigns ─────────────────────────────
+
+enum CampaignStatus {
+  DRAFT
+  SCHEDULED
+  RUNNING
+  PAUSED
+  COMPLETED
+  CANCELED
+  FAILED
+}
+
+model Campaign {
+  id          String              @id @default(uuid())
+  tenantId    String
+  name        String
+  kind        String              @default("BROADCAST") // BROADCAST | API
+  status      CampaignStatus      @default(DRAFT)
+  numberId    String
+  templateId  String
+  // { type: "ALL"|"TAGS"|"SEGMENT"|"CONTACTS"|"RETARGET", ... }
+  audience    Json
+  // { "body.1": { source: "attribute"|"field"|"static", value, fallback } }
+  variables   Json                @default("{}")
+  scheduledAt DateTime?
+  startedAt   DateTime?
+  completedAt DateTime?
+  pauseReason String?
+  total       Int                 @default(0)
+  skipped     Int                 @default(0)
+  createdById String?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  recipients  CampaignRecipient[]
+
+  @@index([tenantId, createdAt])
+  @@index([status, scheduledAt])
+}
+
+model CampaignRecipient {
+  id         String   @id @default(uuid())
+  tenantId   String
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  contactId  String
+  messageId  String?
+  status     String   @default("PENDING") // PENDING QUEUED SKIPPED
+  skipReason String?
+
+  @@unique([campaignId, contactId])
+  @@index([campaignId, status])
+}
+
+// ───────────────────────────── Automation ─────────────────────────────
+
+model Flow {
+  id          String        @id @default(uuid())
+  tenantId    String
+  name        String
+  isActive    Boolean       @default(false)
+  // KEYWORD | WELCOME | ANY_MESSAGE | AD_REFERRAL | EVENT | MANUAL
+  triggerType String        @default("KEYWORD")
+  trigger     Json          @default("{}")
+  graph       Json          @default("{\"nodes\":[],\"edges\":[]}")
+  runs        Int           @default(0)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  sessions    FlowSession[]
+
+  @@index([tenantId, isActive, triggerType])
+}
+
+model FlowSession {
+  id             String    @id @default(uuid())
+  tenantId       String
+  flowId         String
+  flow           Flow      @relation(fields: [flowId], references: [id], onDelete: Cascade)
+  contactId      String
+  conversationId String
+  nodeId         String?
+  status         String    @default("RUNNING") // RUNNING WAITING_REPLY WAITING_TIME DONE FAILED CANCELED
+  variables      Json      @default("{}")
+  steps          Int       @default(0)
+  error          String?
+  resumeAt       DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([conversationId, status])
+  @@index([status, resumeAt])
+}
+
+model KnowledgeDoc {
+  id        String   @id @default(uuid())
+  tenantId  String
+  title     String
+  content   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId])
+}
+
+model ChatLink {
+  id        String   @id @default(uuid())
+  tenantId  String
+  code      String   @unique
+  name      String
+  phone     String
+  message   String   @default("")
+  clicks    Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([tenantId])
+}
+
+// ───────────────────────────── Developer and integrations ─────────────────────────────
+
+model ApiKey {
+  id         String    @id @default(uuid())
+  tenantId   String
+  name       String
+  prefix     String
+  keyHash    String    @unique
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([tenantId])
+}
+
+model WebhookEndpoint {
+  id         String            @id @default(uuid())
+  tenantId   String
+  url        String
+  secretEnc  String
+  events     String[]
+  isActive   Boolean           @default(true)
+  failures   Int               @default(0)
+  createdAt  DateTime          @default(now())
+  deliveries WebhookDelivery[]
+
+  @@index([tenantId])
+}
+
+model WebhookDelivery {
+  id         String          @id @default(uuid())
+  tenantId   String
+  endpointId String
+  endpoint   WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  event      String
+  payload    Json
+  status     String          @default("PENDING")
+  attempts   Int             @default(0)
+  httpStatus Int?
+  error      String?
+  createdAt  DateTime        @default(now())
+
+  @@index([endpointId, createdAt])
+}
+
+model Integration {
+  id          String    @id @default(uuid())
+  tenantId    String
+  type        String // SHOPIFY | WOOCOMMERCE | CUSTOM
+  name        String
+  token       String    @unique
+  secretEnc   String?
+  isActive    Boolean   @default(true)
+  events      Int       @default(0)
+  lastEventAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([tenantId])
+}
+
+// Raw inbound webhooks. Stored before processing: Meta has no replay API.
+model WebhookEvent {
+  id          String    @id @default(uuid())
+  source      String
+  dedupeKey   String?   @unique
+  payload     Json
+  status      String    @default("PENDING") // PENDING DONE FAILED
+  error       String?
+  attempts    Int       @default(0)
+  createdAt   DateTime  @default(now())
+  processedAt DateTime?
+
+  @@index([status, createdAt])
+}
+
+// ───────────────────────────── Operations ─────────────────────────────
+
+model Notification {
+  id        String    @id @default(uuid())
+  tenantId  String
+  userId    String?
+  type      String
+  title     String
+  body      String?
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([tenantId, userId, createdAt])
+}
+
+model Ticket {
+  id        String          @id @default(uuid())
+  tenantId  String
+  subject   String
+  status    String          @default("OPEN") // OPEN | WAITING | CLOSED
+  priority  String          @default("NORMAL")
+  createdBy String
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+  messages  TicketMessage[]
+
+  @@index([tenantId])
+  @@index([status, updatedAt])
+}
+
+model TicketMessage {
+  id        String   @id @default(uuid())
+  ticketId  String
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorId  String
+  isStaff   Boolean  @default(false)
+  body      String
+  createdAt DateTime @default(now())
+}
+
+model Announcement {
+  id        String    @id @default(uuid())
+  title     String
+  body      String
+  level     String    @default("INFO")
+  startsAt  DateTime  @default(now())
+  endsAt    DateTime?
+  createdAt DateTime  @default(now())
+}
+
+model AuditLog {
+  id             String   @id @default(uuid())
+  tenantId       String?
+  actorId        String?
+  impersonatorId String?
+  action         String
+  entity         String?
+  entityId       String?
+  meta           Json?
+  ip             String?
+  createdAt      DateTime @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([createdAt])
+}
+
+model PlatformSetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}

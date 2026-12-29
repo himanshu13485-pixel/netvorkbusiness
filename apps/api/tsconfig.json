@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "module": "commonjs", "target": "ES2023", "lib": ["ES2023"], "moduleResolution": "node",
+    "outDir": "dist", "rootDir": "src", "strict": true, "strictPropertyInitialization": false,
+    "experimentalDecorators": true, "emitDecoratorMetadata": true, "esModuleInterop": true,
+    "skipLibCheck": true, "sourceMap": true, "incremental": true, "tsBuildInfoFile": "dist/.tsbuildinfo",
+    "types": ["node", "multer"]
+  },
+  "include": ["src"]
+}
